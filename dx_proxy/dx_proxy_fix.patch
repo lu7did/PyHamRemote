@@ -1,0 +1,11 @@
+--- a/dx_proxy/dx_proxy.py
++++ b/dx_proxy/dx_proxy.py
+@@ -100,7 +100,7 @@
+     """
+     # Split according with separator
+     tokens = re.split(r'\s+', line.strip())
+-    if len(tokens) < 6:
++    if len(tokens) < 12:
+         return None
+ 
+     if tokens[0].upper() != "DX" or tokens[1].upper() != "DE":
