@@ -6,186 +6,176 @@ import argparse
 import asyncio
 import re
 import sys
-from typing import Set
+import time
+import traceback
 
-connected_clients: Set[asyncio.StreamWriter] = set()
-clients_lock = asyncio.Lock()
+VERSION = '2026.11.29.3'
+clients = set()
+HEADER = re.compile(r'^\s*DX\s+de\s+([A-Z0-9/#-]+):\s+(\d+(?:\.\d+)?)\s+([A-Z0-9/]+)(?:\s+(.*))?$', re.I)
+UTC = re.compile(r'(?<!\S)((?:[01]\d|2[0-3])[0-5]\dZ)(?!\S)', re.I)
 
+def log(message):
+    print(message, file=sys.stderr, flush=True)
 
-async def handle_local_client(reader: asyncio.StreamReader,
-                              writer: asyncio.StreamWriter) -> None:
-    peername = writer.get_extra_info("peername")
-    async with clients_lock:
-        connected_clients.add(writer)
-    print(f"[LOCAL] Client connected {peername}", file=sys.stderr)
+def parse_dx_line(line):
+    m = HEADER.fullmatch(line.strip())
+    if not m:
+        return None
+    source, freq, call, tail = m.groups()
+    tail = tail or ''
+    times = list(UTC.finditer(tail))
+    if not times or float(freq) <= 0:
+        return None
+    stamp = times[-1]
+    comment = tail[:stamp.start()].strip()
+    if not re.fullmatch(r'[A-Z][A-Z0-9+/-]*\s+[+-]?\d+\s+dB\s+\d+\s+WPM(?:\s+.*)?', comment, re.I):
+        return None
+    return source.upper(), freq, call.upper(), comment, stamp.group().upper()
+
+def format_spot(parsed, keyword):
+    source, freq, call, comment, stamp = parsed
+    cluster = source.split('-', 1)[0]
+    # Preserve the original normal RBN output layout; never fabricate WPM.
+    snr = re.search(r'(?<!\S)([+-]?\d+)\s+dB\b', comment, re.I)
+    speed = re.search(r'(?<!\S)(\d+)\s+WPM\b', comment, re.I)
+    mode = re.match(r'([A-Za-z][A-Za-z0-9+/-]*)\b', comment)
+    if mode and snr and speed:
+        msg = f'{mode.group(1).upper()} {snr.group(1):>2} dB {speed.group(1):>2} WPM CQ {cluster}-#'
+    else:
+        # Remove standalone duplicated units, not real measurements.
+        words = comment.split()
+        clean = [w for i,w in enumerate(words) if w.lower() not in ('db','wpm') or (i and re.fullmatch(r'[+-]?\d+', words[i-1]))]
+        msg = ' '.join(clean + [cluster+'-#'])
+    return f'DX de {keyword}-#:'.ljust(15) + freq.rjust(9) + '  ' + call.ljust(13) + msg[:31].ljust(31) + stamp
+
+async def close_writer(w):
+    w.close()
     try:
-        while True:
-            data = await reader.read(1024)
-            if not data:
-                break
-    except Exception as exc:
-        print(f"[LOCAL] Error client {peername}: {exc}", file=sys.stderr)
+        await asyncio.wait_for(w.wait_closed(), 2)
+    except Exception:
+        pass
+
+async def handle_local_client(reader, writer):
+    peer = writer.get_extra_info('peername')
+    clients.add(writer)
+    log(f'[LOCAL] Client connected {peer}')
+    try:
+        while await reader.read(4096):
+            pass
+    except (OSError, ConnectionError) as exc:
+        log(f'[LOCAL] {peer}: {exc!r}')
     finally:
-        async with clients_lock:
-            connected_clients.discard(writer)
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
-        print(f"[LOCAL] Client disconnected {peername}", file=sys.stderr)
+        clients.discard(writer)
+        await close_writer(writer)
+        log(f'[LOCAL] Client disconnected {peer}')
 
-
-async def broadcast_to_clients(message: str) -> None:
-    async with clients_lock:
-        if not connected_clients:
-            return
-        dead_clients = []
-        for w in connected_clients:
-            try:
-                w.write((message + "\n").encode(errors="ignore"))
-            except Exception:
-                dead_clients.append(w)
-        try:
-            await asyncio.gather(
-                *(w.drain() for w in connected_clients if w not in dead_clients),
-                return_exceptions=True
-            )
-        except Exception:
-            pass
-        for w in dead_clients:
-            connected_clients.discard(w)
-            try:
-                w.close()
-            except Exception:
-                pass
-
-
-def parse_dx_line(line: str):
-    """Parse supported RBN spots; ignore incomplete or unsupported records."""
-    tokens = line.strip().upper().split()
-    if len(tokens) < 12 or tokens[:2] != ["DX", "DE"]:
-        return None
-    # Standard RBN: DX DE spotter: freq call CW snr DB speed WPM CQ HHMMZ
-    # Some records have extra fields between activity and UTC time.
-    if tokens[7] != "DB" or tokens[9] != "WPM":
-        return None
-    if not re.fullmatch(r"(?:[01]\d|2[0-3])[0-5]\dZ", tokens[-1]):
-        return None
-    if not re.fullmatch(r"\d+(?:\.\d+)?", tokens[3]):
-        return None
-    if not re.fullmatch(r"[+-]?\d+", tokens[6]):
-        return None
-    if not re.fullmatch(r"\d+", tokens[8]):
-        return None
-    return (tokens[2], tokens[3], tokens[4], tokens[5],
-            tokens[8], tokens[6], tokens[10], tokens[-1])
-
-
-async def remote_client_task(host: str, port: int, keyword: str,
-                             response: str, filter_callsign: str,
-                             init_string: str) -> None:
-    print(f"[REMOTE] Connecting to {host}:{port} ...", file=sys.stderr)
-    reader, writer = await asyncio.open_connection(host, port)
-    print(f"[REMOTE] Connected to {host}:{port}", file=sys.stderr)
-    init_string = response
+async def send_one(writer, data):
     try:
-        writer.write((init_string + "\r\n").encode(errors="ignore"))
-        await writer.drain()
-        print(f"[REMOTE] >> (init) {repr(init_string)}", file=sys.stderr)
+        writer.write(data)
+        await asyncio.wait_for(writer.drain(), 2)
     except Exception as exc:
-        print(f"[REMOTE] Error sending initial string: {exc}", file=sys.stderr)
+        log(f'[LOCAL] Broadcast failed {writer.get_extra_info("peername")}: {exc!r}')
+        clients.discard(writer)
         writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
-        return
-    print("[REMOTE] Handshake completed, processing spots ...", file=sys.stderr)
+
+async def broadcast_to_clients(message):
+    await asyncio.gather(*(send_one(w, (message+'\n').encode('ascii', 'replace')) for w in tuple(clients)))
+
+async def remote_session(args):
+    writer = None
+    received = valid = rejected = forwarded = 0
     try:
+        log(f'[REMOTE] Connecting to {args.remote_host}:{args.remote_port} ...')
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(args.remote_host, args.remote_port), 15)
+        log(f'[REMOTE] Connected to {args.remote_host}:{args.remote_port}')
+        writer.write((args.response+'\r\n').encode('ascii'))
+        await asyncio.wait_for(writer.drain(), 10)
+        log(f'[REMOTE] >> (init) {args.response!r}')
+        log('[REMOTE] Login sent; receiving data ...')
         while True:
-            data = await reader.readline()
-            if not data:
-                print("[REMOTE] Remote connection closed.", file=sys.stderr)
+            try:
+                raw = await reader.readline()
+            except ValueError:
+                rejected += 1
+                continue
+            if not raw:
+                log('[REMOTE] TCP EOF: remote connection closed.')
                 break
-            line = data.decode(errors="ignore").rstrip("\r\n")
+            received += 1
+            line = raw.decode('ascii', 'replace').rstrip('\r\n')
+            if not re.match(r'^\s*DX\s+de\b', line, re.I):
+                # Ignore spot-like diagnostics as well as malformed spots.
+                if line.strip() and not re.search(r'\b(?:DX\s+de\b|Incomplete\s+DX\s+spot\b)', line, re.I):
+                    log(f'[REMOTE] Server message: {line[:300]!r}')
+                continue
             try:
                 parsed = parse_dx_line(line)
-                if not parsed:
+                if parsed is None:
+                    rejected += 1
                     continue
-                from_, freq, callsign, mode, speed, snr, activity, timestamp = parsed
-                if filter_callsign != "*" and callsign.upper() != filter_callsign.upper():
+                valid += 1
+                if args.filter_callsign != '*' and parsed[2] != args.filter_callsign.upper():
                     continue
-                # Preserve N1MM fixed-width output format.
-                cluster = from_.split("-", 1)[0]
-                spot = f"DX de {keyword}-#:".ljust(15)
-                f = freq.rjust(9)
-                cl = filter_callsign.replace("#", "").ljust(13)
-                snr = f"{snr.rjust(2)} dB"
-                speed = f"{speed.rjust(2)} WPM"
-                msg = f"{mode} {snr} {speed} CQ {cluster}-#".ljust(31)
-                newline = f"{spot}{f}  {cl}{msg}{timestamp}"
-            except Exception as exc:
-                print(f"[REMOTE] Invalid spot: {exc} | {line!r}", file=sys.stderr)
-                continue
-            print(newline, end="\n")
-            await broadcast_to_clients(newline)
-    except Exception as exc:
-        print(f"[REMOTE] Connection error: {exc}", file=sys.stderr)
+                output = format_spot(parsed, args.keyword)
+                print(output, flush=True)
+                await broadcast_to_clients(output)
+                forwarded += 1
+            except Exception:
+                rejected += 1
     finally:
-        writer.close()
-        try:
-            await writer.wait_closed()
-        except Exception:
-            pass
-        print("[REMOTE] Cliente remoto finalizado.", file=sys.stderr)
+        if writer is not None:
+            await close_writer(writer)
+        log(f'[REMOTE] Session totals: received={received} valid={valid} forwarded={forwarded}')
 
+async def remote_client_task(args):
+    delay = 5
+    while True:
+        started = time.monotonic()
+        try:
+            await remote_session(args)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log(f'[REMOTE] Transport/session error: {type(exc).__name__}: {exc}')
+            traceback.print_exc()
+        if time.monotonic()-started >= 60:
+            delay = 5
+        log(f'[REMOTE] Reconnecting in {delay}s; local clients={len(clients)}')
+        await asyncio.sleep(delay)
+        delay = min(delay*2, 60)
 
 async def main_async(args):
-    server = await asyncio.start_server(handle_local_client, host="0.0.0.0",
-                                        port=args.listen_port)
-    for sock in server.sockets or []:
-        print(f"[LOCAL] Servidor Telnet escuchando en {sock.getsockname()}", file=sys.stderr)
-    print(f"Connection arguments remote({args.remote_host}:{args.remote_port}) keyword({args.keyword}) response({args.response}) filter({args.filter_callsign}) init({args.init_string})")
-    remote_task = asyncio.create_task(remote_client_task(
-        host=args.remote_host, port=args.remote_port, keyword=args.keyword,
-        response=args.response, filter_callsign=args.filter_callsign,
-        init_string=args.init_string))
+    server = await asyncio.start_server(handle_local_client, '0.0.0.0', args.listen_port)
+    for sock in server.sockets:
+        log(f'[LOCAL] Servidor Telnet escuchando en {sock.getsockname()}')
+    log(f'Connection arguments remote({args.remote_host}:{args.remote_port}) keyword({args.keyword}) response({args.response}) filter({args.filter_callsign}) init({args.init_string})')
     try:
         async with server:
-            await remote_task
+            await remote_client_task(args)
     finally:
-        server.close()
-        await server.wait_closed()
-        async with clients_lock:
-            for w in list(connected_clients):
-                try:
-                    w.close()
-                except Exception:
-                    pass
-            connected_clients.clear()
-        print("[MAIN] Terminando.", file=sys.stderr)
-
+        await asyncio.gather(*(close_writer(w) for w in tuple(clients)))
+        clients.clear()
+        log('[MAIN] Terminando.')
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="DX Spot filters. Filter spots looking for a callsign and re-spot as local server")
-    parser.add_argument("-R", "--remote-host", required=True, help="Cluster telnet server address")
-    parser.add_argument("-P", "--remote-port", type=int, required=True, help="Cluster telnet server port")
-    parser.add_argument("-k", "--keyword", required=True, help="Keyword to start the connection")
-    parser.add_argument("-r", "--response", required=True, help="Response to send as the connection challenge")
-    parser.add_argument("-L", "--listen-port", type=int, required=True, help="Local telnet server port")
-    parser.add_argument("-f", "--filter-callsign", required=True, help="Callsign to look after (use '*' to resend all)")
-    parser.add_argument("-i", "--init-string", default="", help="Init string usually the station callsign")
-    return parser.parse_args()
-
+    p = argparse.ArgumentParser(description='DX spot filtering and relay')
+    p.add_argument('-R','--remote-host',required=True)
+    p.add_argument('-P','--remote-port',required=True,type=int)
+    p.add_argument('-k','--keyword',required=True)
+    p.add_argument('-r','--response',required=True)
+    p.add_argument('-L','--listen-port',required=True,type=int)
+    p.add_argument('-f','--filter-callsign',required=True)
+    p.add_argument('-i','--init-string',default='')
+    p.add_argument('--version',action='version',version=VERSION)
+    return p.parse_args()
 
 def main():
     args = parse_args()
+    log(f'[MAIN] dx_proxy v{VERSION} | {__file__} | Python {sys.version.split()[0]}')
     try:
         asyncio.run(main_async(args))
     except KeyboardInterrupt:
-        print("\n[MAIN] Interrupted by user.", file=sys.stderr)
+        log('[MAIN] Interrupted by user.')
 
-
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
