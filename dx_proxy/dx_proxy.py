@@ -6,8 +6,16 @@ import argparse
 import asyncio
 import re
 import sys
+<<<<<<< Updated upstream
 import time
 import traceback
+=======
+import traceback
+from pathlib import Path
+
+VERSION = "2026.11.28.2"
+from typing import Set
+>>>>>>> Stashed changes
 
 VERSION = '2026.11.29.3'
 clients = set()
@@ -17,9 +25,88 @@ UTC = re.compile(r'(?<!\S)((?:[01]\d|2[0-3])[0-5]\dZ)(?!\S)', re.I)
 def log(message):
     print(message, file=sys.stderr, flush=True)
 
+<<<<<<< Updated upstream
 def parse_dx_line(line):
     m = HEADER.fullmatch(line.strip())
     if not m:
+=======
+#*-----------------------------------------------------------------------------
+async def handle_local_client(reader: asyncio.StreamReader,
+                              writer: asyncio.StreamWriter) -> None:
+    """
+    Listen for a local telnet client (likely N1MM or a local telnet consolidator like WinTelnetX
+    All info sent by the client is ignored but the connection is preserved, when a spot
+    passes the filter criteria all connected clients will be shared with the spot
+    (this is an Observer like design pattern)
+    """
+    peername = writer.get_extra_info("peername")
+    async with clients_lock:
+        connected_clients.add(writer)
+    print(f"[LOCAL] Client connected {peername}", file=sys.stderr)
+
+    try:
+        # Read till the telnet client disconnect.
+        while True:
+            data = await reader.read(1024)
+            if not data:
+                break
+            # Future expansion for commands here, not implemented yet.
+    except Exception as exc:
+        print(f"[LOCAL] Error client {peername}: {exc}", file=sys.stderr)
+    finally:
+        async with clients_lock:
+            if writer in connected_clients:
+                connected_clients.remove(writer)
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+        print(f"[LOCAL] Client disconnected {peername}", file=sys.stderr)
+
+
+async def broadcast_to_clients(message: str) -> None:
+    """
+    message is broadcasted to all connected clients
+    """
+    async with clients_lock:
+        if not connected_clients:
+            return
+        dead_clients = []
+        for w in connected_clients:
+            try:
+                w.write((message + "\n").encode(errors="ignore"))
+            except Exception:
+                dead_clients.append(w)
+
+        # Drain outside the loop for efficiency
+        try:
+            await asyncio.gather(
+                *(w.drain() for w in connected_clients if w not in dead_clients),
+                return_exceptions=True
+            )
+        except Exception:
+            pass
+
+        # Remove dead or unresponsive clients
+        for w in dead_clients:
+            connected_clients.remove(w)
+            try:
+                w.close()
+            except Exception:
+                pass
+
+
+def parse_dx_line(line: str):
+    """
+    Parsed the line from the cluster:
+        DX DE {FROM} {FREQ} {CALLSIGN} {MODE} ...
+    using spaces or tabs as separators.
+    """
+    # Split according with separator
+    tokens = re.split(r'\s+', line.strip())
+    if len(tokens) < 2:
+>>>>>>> Stashed changes
         return None
     source, freq, call, tail = m.groups()
     tail = tail or ''
@@ -32,6 +119,7 @@ def parse_dx_line(line):
         return None
     return source.upper(), freq, call.upper(), comment, stamp.group().upper()
 
+<<<<<<< Updated upstream
 def format_spot(parsed, keyword):
     source, freq, call, comment, stamp = parsed
     cluster = source.split('-', 1)[0]
@@ -47,6 +135,21 @@ def format_spot(parsed, keyword):
         clean = [w for i,w in enumerate(words) if w.lower() not in ('db','wpm') or (i and re.fullmatch(r'[+-]?\d+', words[i-1]))]
         msg = ' '.join(clean + [cluster+'-#'])
     return f'DX de {keyword}-#:'.ljust(15) + freq.rjust(9) + '  ' + call.ljust(13) + msg[:31].ljust(31) + stamp
+=======
+    if len(tokens) < 12:
+        print(f"[REMOTE] Incomplete DX spot ({len(tokens)} fields): {line!r}", file=sys.stderr)
+        return None
+
+    from_ = tokens[2].upper()
+    freq = tokens[3].upper()
+    callsign = tokens[4].upper()
+    mode = tokens[5].upper()
+    speed = tokens[8].upper()
+    snr=tokens[6].upper()
+    activity=tokens[10].upper()
+    timestamp=tokens[11].upper()
+    return from_, freq, callsign, mode,speed,snr,activity,timestamp
+>>>>>>> Stashed changes
 
 async def close_writer(w):
     w.close()
@@ -62,8 +165,64 @@ async def handle_local_client(reader, writer):
     try:
         while await reader.read(4096):
             pass
+<<<<<<< Updated upstream
     except (OSError, ConnectionError) as exc:
         log(f'[LOCAL] {peer}: {exc!r}')
+=======
+        return
+
+    print("[REMOTE] Handshake completed, processing spots ...", file=sys.stderr)
+
+    # Main loop receive, process and filter spots
+
+    try:
+        while True:
+            data = await reader.readline()
+            if not data:
+                print("[REMOTE] Remote connection closed.", file=sys.stderr)
+                break
+
+            line = data.decode(errors="ignore").rstrip("\r\n")
+            try:
+                # Parse spot 
+                parsed = parse_dx_line(line)
+                if not parsed:
+                    # Irrelevant line, ignore it
+                    continue
+
+                from_, freq, callsign, mode, speed, snr, activity, timestamp = parsed
+
+                # Filter callsign
+                if filter_callsign != "*" and callsign.upper() != filter_callsign.upper():
+                    continue
+
+                # If pass the filter show at stdout and send to clients
+
+                cluster = from_.split("-", 1)[0]
+                spot=f"DX de {keyword}-#:"
+                spot=spot.ljust(15)
+                f=freq.rjust(9)
+                cl=f"{callsign if filter_callsign == '*' else filter_callsign}"
+                cl=cl.replace("#","")
+                cl=cl.ljust(13)
+                snr=snr.rjust(2)
+                snr=f"{snr} dB"
+                speed=speed.rjust(2)
+                speed=f"{speed} WPM"
+                msg=f"{mode} {snr} {speed} CQ {cluster}-#"
+                msg=msg.ljust(31)
+                newline=f"{spot}{f}  {cl}{msg}{timestamp}" 
+                print(newline,end="\n")
+                await broadcast_to_clients(newline)
+            except Exception as exc:
+                print(f"[REMOTE] Spot processing error: {exc} | {line!r}", file=sys.stderr)
+                traceback.print_exc(file=sys.stderr)
+                continue
+
+    except Exception as exc:
+        print(f"[REMOTE] Connection error: {exc}", file=sys.stderr)
+        traceback.print_exc(file=sys.stderr)
+>>>>>>> Stashed changes
     finally:
         clients.discard(writer)
         await close_writer(writer)
@@ -170,6 +329,7 @@ def parse_args():
     return p.parse_args()
 
 def main():
+    print(f"[MAIN] dx_proxy v{VERSION} | {Path(__file__).resolve()} | Python {sys.version.split()[0]}", file=sys.stderr, flush=True)
     args = parse_args()
     log(f'[MAIN] dx_proxy v{VERSION} | {__file__} | Python {sys.version.split()[0]}')
     try:
