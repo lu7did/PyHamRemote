@@ -1,0 +1,41 @@
+{
+  "keyword": "CAMBIAR_ESTA_CLAVE",
+  "telemetry_seconds": 30,
+  "retry_seconds": 2,
+  "queue_frames": 128,
+  "tls": {
+    "enabled": false
+  },
+  "ports": [
+    {
+      "id": 1,
+      "name": "CAT",
+      "baudrate": 38400,
+      "bytesize": 8,
+      "parity": "N",
+      "stopbits": 1,
+      "handshake": "none",
+      "poll_ms": 2,
+      "device": "COM21",
+      "application_port": "COM20",
+      "com0com_extended": true,
+      "require_all_lines": true,
+      "backend": "serial"
+    },
+    {
+      "id": 2,
+      "name": "ROTATOR",
+      "baudrate": 9600,
+      "bytesize": 8,
+      "parity": "N",
+      "stopbits": 1,
+      "handshake": "none",
+      "poll_ms": 2,
+      "device": "COM23",
+      "application_port": "COM22",
+      "require_all_lines": true,
+      "backend": "serial",
+      "com0com_extended": true
+    }
+  ]
+}

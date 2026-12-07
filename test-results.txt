@@ -1,0 +1,15 @@
+test_tls_two_channels_reconnect (test_bridge.Integration.test_tls_two_channels_reconnect) ... ok
+test_two_channels_reconnect (test_bridge.Integration.test_two_channels_reconnect) ... ok
+test_auth (test_bridge.Protocol.test_auth) ... ok
+test_fragmentation (test_bridge.Protocol.test_fragmentation) ... ok
+test_line_mapping_and_rearm (test_bridge.Protocol.test_line_mapping_and_rearm) ... ok
+test_queue_overflow (test_bridge.Protocol.test_queue_overflow) ... ok
+test_dual_uart_all_patterns (test_modem.Modem.test_dual_uart_all_patterns) ... ok
+test_server_mapping (test_modem.Modem.test_server_mapping) ... ok
+test_strict (test_modem.Modem.test_strict) ... ok
+test_vtty_packet_and_mask (test_modem.Modem.test_vtty_packet_and_mask) ... ok
+
+----------------------------------------------------------------------
+Ran 10 tests in 8.876s
+
+OK
