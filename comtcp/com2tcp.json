@@ -30,6 +30,30 @@
          "dsr": "dtr"
       },
       "com0com_extended": false
+    },
+    {
+      "id": 2,
+      "name": "Keyer",
+      "backend": "serial",
+      "baudrate": 38400,
+      "bytesize": 8,
+      "parity": "N",
+      "stopbits": 2,
+      "handshake": "none",
+      "poll_ms": 2,
+      "require_all_lines": true,
+      "device": "COM14",
+      "application_port": "COM13",
+      "require_all_lines": false,
+      "read_lines": {
+          "rts": "cts",
+          "dtr": "dsr"
+      },
+      "write_lines": {
+         "cts": "rts",
+         "dsr": "dtr"
+      },
+      "com0com_extended": false
     }
   ]
 }

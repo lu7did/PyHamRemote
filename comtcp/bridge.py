@@ -4,7 +4,7 @@ import argparse, collections, errno, hashlib, hmac, json, logging, os, queue
 import re, secrets, select, signal, socket, ssl, struct, sys, threading, time
 from pathlib import Path
 
-VERSION = '0.4.1'
+VERSION = '0.4.2'
 LOG = logging.getLogger('comtcp')
 HEADER = struct.Struct('!BHI')  # type, channel (1..65535), payload length
 HELLO, CHALLENGE, PROOF, ACCEPT, DATA, LINES, UP, DOWN, PING = range(1,10)
@@ -345,6 +345,7 @@ class Worker(threading.Thread):
         self.p=p; self.cid=p['id']; self.cfg=cfg; self.hub=hub; self.io=None; self.session=None; self.remote_up=False
         self.last_lines=None; self.applied={}; self.armed=set(); self.count=collections.Counter(); self.retry_at=0; self.poll_at=0
         self.last_report=time.monotonic(); self.last_error=None; self.advertised=False
+        self.serial_reported_up=False
         self.coalesce_idle=p.get('coalesce_ms',0)/1000
         self.coalesce_max=p.get('coalesce_max_ms',20)/1000
         self.rx_pending=bytearray(); self.rx_chunks=0
@@ -426,9 +427,10 @@ class Worker(threading.Thread):
         # Probe input signals before advertising availability.
         states={wire:self.io.get(src) for wire,src in self.p['read_lines'].items()}
         LOG.info('[%s:%s] serial UP device=%s app=%s %s %s%s%s handshake=%s',self.cid,self.p['name'],self.p.get('device',self.p.get('link','dynamic')),self.p.get('application_port','-'),self.p['baudrate'],self.p['bytesize'],self.p['parity'],self.p['stopbits'],self.p['handshake']); self.last_error=None
+        self.serial_reported_up=True
         LOG.debug('[%s:%s] initial lines=%s read_map=%s write_map=%s',self.cid,self.p['name'],states,self.p['read_lines'],self.p['write_lines'])
         if self.coalesce_idle:
-            LOG.info('[%s:%s] TCP->serial coalesce idle=%gms max=%gms limit=%dB',self.cid,self.p['name'],self.coalesce_idle*1000,self.coalesce_max*1000,CHUNK)
+            LOG.debug('[%s:%s] TCP->serial coalesce idle=%gms max=%gms limit=%dB',self.cid,self.p['name'],self.coalesce_idle*1000,self.coalesce_max*1000,CHUNK)
         if self.session:
             self.advertised=self.send(UP)
             if states:
@@ -443,6 +445,9 @@ class Worker(threading.Thread):
             try: self.io.close()
             except Exception: pass
             self.io=None
+            if self.serial_reported_up:
+                LOG.info('[%s:%s] serial DOWN',self.cid,self.p['name'])
+                self.serial_reported_up=False
             # Reset the entire TCP generation if an opened endpoint fails.
             # Bytes already in flight cannot otherwise be distinguished from
             # bytes meant for a reopened device. Other endpoints stay open.
@@ -570,6 +575,7 @@ def main(server=False,argv=None):
         cfg=load_config(args.config,server); ctx=tls_context(cfg,server)
         if any(p['backend'] in ('serial','dual_uart') for p in cfg['ports'].values()): import serial
     except Exception as exc: parser.error(str(exc))
+    if not args.verbose: cfg['telemetry_seconds']=60
     if not ctx: LOG.warning('TLS disabled: serial data and control are NOT encrypted; use a trusted VPN or enable TLS')
     hub=Hub()
     def stop(*_):

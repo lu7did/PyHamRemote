@@ -17,16 +17,53 @@
       "stopbits": 2,
       "handshake": "none",
       "poll_ms": 2,
-      "require_all_lines": true,
       "device": "COM3",
-      "safe_outputs": {
-        "rts": false,
-        "dtr": false
+      "require_all_lines": false,
+      "read_lines": {
+         "cts": "cts",
+         "dsr": "dsr"
       },
+      "write_lines": {
+           "rts": "rts",
+           "dtr": "dtr"
+      },    
+      "safe_outputs": {
+           "rts": false,
+           "dtr": false   
+      },   
       "arm_on_low": [
-        "rts",
-        "dtr"
-      ]
-    }
-  ]
+         "rts",
+         "dtr"
+         ]
+    },
+    {
+      "id": 2,
+      "name": "Keyer",
+      "backend": "serial",
+      "baudrate": 38400,
+      "bytesize": 8,
+      "parity": "N",
+      "stopbits": 2,
+      "handshake": "none",
+      "poll_ms": 2,
+      "device": "COM2",
+      "require_all_lines": false,
+      "read_lines": {
+         "cts": "cts",
+         "dsr": "dsr"
+      },
+      "write_lines": {
+           "rts": "rts",
+           "dtr": "dtr"
+      },    
+      "safe_outputs": {
+           "rts": false,
+           "dtr": false   
+      },   
+      "arm_on_low": [
+         "rts",
+         "dtr"
+         ]
+ }
+ ]
 }
