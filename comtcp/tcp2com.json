@@ -1,5 +1,5 @@
 {
-  "keyword": "CAMBIAR_ESTA_CLAVE",
+  "keyword": "wizard",
   "telemetry_seconds": 10,
   "retry_seconds": 2,
   "queue_frames": 128,

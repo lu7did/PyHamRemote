@@ -1,5 +1,5 @@
 {
-  "keyword": "CAMBIAR_ESTA_CLAVE",
+  "keyword": "wizard",
   "telemetry_seconds": 10,
   "retry_seconds": 2,
   "queue_frames": 128,
@@ -18,9 +18,18 @@
       "handshake": "none",
       "poll_ms": 2,
       "require_all_lines": true,
-      "device": "COM7",
-      "application_port": "COM6",
-      "com0com_extended": true
+      "device": "COM9",
+      "application_port": "COM8",
+      "require_all_lines": false,
+      "read_lines": {
+          "rts": "cts",
+          "dtr": "dsr"
+      },
+      "write_lines": {
+         "cts": "rts",
+         "dsr": "dtr"
+      },
+      "com0com_extended": false
     }
   ]
 }

@@ -12,7 +12,7 @@ class Vtty:
         self.fcntl=fcntl; self.termios=termios
         self.bits={k:getattr(termios,'TIOCM_'+v) for k,v in {'rts':'RTS','dtr':'DTR','cts':'CTS','dsr':'DSR','cd':'CAR','ri':'RNG'}.items()}
         self.fd=None; self.link=None; self.target=None; self.outputs=0; self.inputs=0
-        self.interval=p['poll_ms']/1000
+        self.interval=min(p['poll_ms']/1000,p.get('coalesce_ms',0)/1000 or p['poll_ms']/1000)
         self.fd=os.open('/dev/vtmx',os.O_RDWR|os.O_NONBLOCK|os.O_CLOEXEC)
         try:
             num=bytearray(4); fcntl.ioctl(self.fd,0x80045430,num,True)

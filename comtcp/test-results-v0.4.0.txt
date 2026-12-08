@@ -1,0 +1,31 @@
+test_coalesced_two_channels_reconnect (test_bridge.Integration.test_coalesced_two_channels_reconnect) ... ok
+test_tls_two_channels_reconnect (test_bridge.Integration.test_tls_two_channels_reconnect) ... ok
+test_two_channels_reconnect (test_bridge.Integration.test_two_channels_reconnect) ... ok
+test_auth (test_bridge.Protocol.test_auth) ... ok
+test_fragmentation (test_bridge.Protocol.test_fragmentation) ... ok
+test_line_mapping_and_rearm (test_bridge.Protocol.test_line_mapping_and_rearm) ... ok
+test_queue_overflow (test_bridge.Protocol.test_queue_overflow) ... ok
+test_error (test_cat.CatTest.test_error) ... ok
+test_fa (test_cat.CatTest.test_fa) ... ok
+test_if (test_cat.CatTest.test_if) ... ok
+test_malformed (test_cat.CatTest.test_malformed) ... ok
+test_timeout_partial (test_cat.CatTest.test_timeout_partial) ... ok
+test_bounded_size (test_coalesce.Coalesce.test_bounded_size) ... ok
+test_config (test_coalesce.Coalesce.test_config) ... ok
+test_control_not_buffered (test_coalesce.Coalesce.test_control_not_buffered) ... ok
+test_fragmented_cat_reply (test_coalesce.Coalesce.test_fragmented_cat_reply) ... ok
+test_idle_reset_and_maximum (test_coalesce.Coalesce.test_idle_reset_and_maximum) ... ok
+test_local_down_and_stop (test_coalesce.Coalesce.test_local_down_and_stop) ... ok
+test_remote_down_discards (test_coalesce.Coalesce.test_remote_down_discards) ... [1:CAT] remote DOWN
+ok
+test_session_change_and_close (test_coalesce.Coalesce.test_session_change_and_close) ... ok
+test_single_chunk_and_disabled (test_coalesce.Coalesce.test_single_chunk_and_disabled) ... ok
+test_dual_uart_all_patterns (test_modem.Modem.test_dual_uart_all_patterns) ... ok
+test_server_mapping (test_modem.Modem.test_server_mapping) ... ok
+test_strict (test_modem.Modem.test_strict) ... ok
+test_vtty_packet_and_mask (test_modem.Modem.test_vtty_packet_and_mask) ... ok
+
+----------------------------------------------------------------------
+Ran 25 tests in 13.594s
+
+OK

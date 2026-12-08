@@ -4,7 +4,7 @@ import argparse, collections, errno, hashlib, hmac, json, logging, os, queue
 import re, secrets, select, signal, socket, ssl, struct, sys, threading, time
 from pathlib import Path
 
-VERSION = '0.3.0'
+VERSION = '0.4.1'
 LOG = logging.getLogger('comtcp')
 HEADER = struct.Struct('!BHI')  # type, channel (1..65535), payload length
 HELLO, CHALLENGE, PROOF, ACCEPT, DATA, LINES, UP, DOWN, PING = range(1,10)
@@ -103,6 +103,12 @@ def load_config(path,server):
         p.setdefault('baudrate',9600); p.setdefault('bytesize',8); p.setdefault('parity','N'); p.setdefault('stopbits',1)
         p.setdefault('handshake','none'); p.setdefault('poll_ms',5)
         p.setdefault('safe_outputs',{}); p.setdefault('arm_on_low',[])
+        p.setdefault('coalesce_ms',0); p.setdefault('coalesce_max_ms',20)
+        for key,lo,hi in (('coalesce_ms',0,1000),('coalesce_max_ms',1,1000)):
+            if type(p[key]) not in (int,float) or not lo<=p[key]<=hi:
+                raise ValueError(f'channel {cid}: {key} must be {lo}..{hi} ms')
+        if p['coalesce_ms']>p['coalesce_max_ms']:
+            raise ValueError(f'channel {cid}: coalesce_max_ms must be >= coalesce_ms')
         if type(p['baudrate']) is not int or p['baudrate']<=0 or p['bytesize'] not in (5,6,7,8) or p['parity'] not in ('N','E','O','M','S') or p['stopbits'] not in (1,1.5,2): raise ValueError(f'channel {cid}: invalid serial settings')
         if p['handshake'] not in ('none','rtscts','dsrdtr','xonxoff'): raise ValueError(f'channel {cid}: invalid handshake')
         if not 1<=p['poll_ms']<=1000: raise ValueError('poll_ms must be 1..1000')
@@ -166,6 +172,7 @@ class Pty:
     def __init__(self,p):
         import tty
         self.master,self.slave=os.openpty(); self.link=None; self.target=None
+        self.read_timeout=min(READ_TIMEOUT,p.get('coalesce_ms',0)/1000 or READ_TIMEOUT)
         try:
             tty.setraw(self.slave); os.set_blocking(self.master,False)
             self.target=os.ttyname(self.slave)
@@ -178,7 +185,7 @@ class Pty:
             self.close(); raise
     def read(self):
         import select
-        if not select.select([self.master],[],[],READ_TIMEOUT)[0]: return b''
+        if not select.select([self.master],[],[],self.read_timeout)[0]: return b''
         try: return os.read(self.master,CHUNK)
         except BlockingIOError: return b''
     def write(self,data):
@@ -208,7 +215,7 @@ class Pty:
 class SerialPort:
     def __init__(self,p):
         import serial
-        self.s=serial.Serial(port=None,baudrate=p['baudrate'],bytesize=p['bytesize'],parity=p['parity'],stopbits=p['stopbits'],timeout=min(READ_TIMEOUT,p['poll_ms']/1000),write_timeout=0.1,xonxoff=p['handshake']=='xonxoff',rtscts=p['handshake']=='rtscts',dsrdtr=p['handshake']=='dsrdtr')
+        self.s=serial.Serial(port=None,baudrate=p['baudrate'],bytesize=p['bytesize'],parity=p['parity'],stopbits=p['stopbits'],timeout=min(READ_TIMEOUT,p['poll_ms']/1000,p.get('coalesce_ms',0)/1000 or READ_TIMEOUT),write_timeout=0.1,xonxoff=p['handshake']=='xonxoff',rtscts=p['handshake']=='rtscts',dsrdtr=p['handshake']=='dsrdtr')
         try:
             if p['handshake']!='rtscts': self.s.rts=p['safe_outputs'].get('rts',False)
             if p['handshake']!='dsrdtr': self.s.dtr=p['safe_outputs'].get('dtr',False)
@@ -269,6 +276,7 @@ class Session:
         try: self.out.put_nowait(frame(k,c,p)); return True
         except queue.Full: self.fail(f'TCP transmit queue overflow (channel {c})'); return False
     def dispatch(self,k,c,p):
+        arrived=time.monotonic()
         LOG.debug('TCP RX type=%d channel=%d bytes=%d',k,c,len(p))
         if k==PING and c==0 and not p: return
         if c not in self.inbox or k not in (DATA,LINES,UP,DOWN): raise ProtocolError('invalid operational frame')
@@ -276,7 +284,7 @@ class Session:
         if k==LINES:
             p=decode(p)
             if not isinstance(p,dict) or not set(p)<=(INPUTS|{'rts','dtr'}) or any(type(v) is not bool for v in p.values()): raise ProtocolError('invalid line state')
-        try: self.inbox[c].put_nowait((k,p))
+        try: self.inbox[c].put_nowait((k,p,arrived))
         except queue.Full: raise ProtocolError(f'channel {c} receive queue overflow')
     def run(self,stop):
         sock=self.sock; sock.setblocking(False)
@@ -337,6 +345,54 @@ class Worker(threading.Thread):
         self.p=p; self.cid=p['id']; self.cfg=cfg; self.hub=hub; self.io=None; self.session=None; self.remote_up=False
         self.last_lines=None; self.applied={}; self.armed=set(); self.count=collections.Counter(); self.retry_at=0; self.poll_at=0
         self.last_report=time.monotonic(); self.last_error=None; self.advertised=False
+        self.coalesce_idle=p.get('coalesce_ms',0)/1000
+        self.coalesce_max=p.get('coalesce_max_ms',20)/1000
+        self.rx_pending=bytearray(); self.rx_chunks=0
+        self.rx_first=None; self.rx_last=None
+    def take_pending(self):
+        data=bytes(self.rx_pending); chunks=self.rx_chunks
+        self.rx_pending.clear(); self.rx_chunks=0; self.rx_first=None; self.rx_last=None
+        return data,chunks
+    def discard_pending(self,reason):
+        data,_=self.take_pending()
+        if data:
+            self.count['dropped_rx']+=len(data)
+            LOG.debug('[%s:%s] dropped coalesced RX %dB (%s)',self.cid,self.p['name'],len(data),reason)
+    def write_received(self,data,chunks=0):
+        if not self.io or not self.remote_up or not self.session or self.session.closed.is_set() or self.hub.stop.is_set():
+            self.count['dropped_rx']+=len(data)
+            return
+        self.io.write(data); self.count['tcp_to_serial']+=len(data)
+        if chunks:
+            LOG.debug('[%s:%s] TCP->serial COALESCED %dB chunks=%d %r',self.cid,self.p['name'],len(data),chunks,data)
+        else:
+            LOG.debug('[%s:%s] TCP->serial DATA %dB %r',self.cid,self.p['name'],len(data),data)
+    def flush_pending(self):
+        if not self.rx_pending: return
+        data,chunks=self.take_pending()
+        self.write_received(data,chunks)
+    def flush_due(self,now=None):
+        if not self.rx_pending: return
+        if not self.io or not self.remote_up or not self.session or self.session.closed.is_set() or self.hub.stop.is_set():
+            self.discard_pending('channel unavailable'); return
+        if now is None:
+            # Do not expire an idle window against worker time while frames
+            # already received by the network thread still await processing.
+            if not self.session.inbox[self.cid].empty(): return
+            now=time.monotonic()
+        if now-self.rx_last>=self.coalesce_idle or now-self.rx_first>=self.coalesce_max:
+            self.flush_pending()
+    def receive_data(self,data,arrived):
+        if not self.coalesce_idle:
+            self.write_received(data); return
+        now=arrived
+        self.flush_due(now)
+        # Bound each write to CHUNK and preserve every byte in order.
+        if self.rx_pending and len(self.rx_pending)+len(data)>CHUNK:
+            self.flush_pending()
+        if not self.rx_pending: self.rx_first=now
+        self.rx_pending.extend(data); self.rx_last=now; self.rx_chunks+=1
+        if len(self.rx_pending)>=CHUNK: self.flush_pending()
     def safe(self):
         self.armed.clear(); self.applied.clear()
         if self.io:
@@ -358,6 +414,7 @@ class Worker(threading.Thread):
         s=self.hub.active
         if s is not None and s.closed.is_set(): s=None
         if s is self.session: return
+        self.discard_pending('TCP generation changed')
         self.session=s; self.remote_up=False; self.last_lines=None; self.advertised=False
         if self.io:
             self.safe(); self.io.flush_stale()
@@ -370,6 +427,8 @@ class Worker(threading.Thread):
         states={wire:self.io.get(src) for wire,src in self.p['read_lines'].items()}
         LOG.info('[%s:%s] serial UP device=%s app=%s %s %s%s%s handshake=%s',self.cid,self.p['name'],self.p.get('device',self.p.get('link','dynamic')),self.p.get('application_port','-'),self.p['baudrate'],self.p['bytesize'],self.p['parity'],self.p['stopbits'],self.p['handshake']); self.last_error=None
         LOG.debug('[%s:%s] initial lines=%s read_map=%s write_map=%s',self.cid,self.p['name'],states,self.p['read_lines'],self.p['write_lines'])
+        if self.coalesce_idle:
+            LOG.info('[%s:%s] TCP->serial coalesce idle=%gms max=%gms limit=%dB',self.cid,self.p['name'],self.coalesce_idle*1000,self.coalesce_max*1000,CHUNK)
         if self.session:
             self.advertised=self.send(UP)
             if states:
@@ -377,6 +436,7 @@ class Worker(threading.Thread):
                 self.send(LINES,encode(states))
             self.last_lines=states
     def down(self,exc=None):
+        self.discard_pending('serial down')
         if self.io:
             try: self.safe()
             except Exception as e: LOG.warning('[%s] cannot set safe state: %s',self.cid,e)
@@ -414,7 +474,7 @@ class Worker(threading.Thread):
         # Bounded batch so reading the serial port cannot starve.
         for _ in range(8):
             if s.closed.is_set(): return
-            try: k,p=q.get_nowait()
+            try: k,p,arrived=q.get_nowait()
             except queue.Empty: return
             if k==UP:
                 if not self.remote_up:
@@ -424,13 +484,13 @@ class Worker(threading.Thread):
             elif k==DOWN:
                 LOG.warning('[%s:%s] remote DOWN',self.cid,self.p['name'])
                 self.remote_up=False
+                self.discard_pending('remote DOWN')
                 if self.io: self.safe(); self.io.flush_stale()
             elif k==LINES:
                 if self.io and self.remote_up: self.apply(p)
             elif k==DATA:
                 if self.io and self.remote_up and not s.closed.is_set():
-                    self.io.write(p); self.count['tcp_to_serial']+=len(p)
-                    LOG.debug('[%s:%s] TCP->serial DATA %dB %r',self.cid,self.p['name'],len(p),p)
+                    self.receive_data(p,arrived)
                 else: self.count['dropped_rx']+=len(p)
     def report(self):
         now=time.monotonic()
@@ -445,6 +505,7 @@ class Worker(threading.Thread):
                     self.transition()
                     if not self.io and time.monotonic()>=self.retry_at: self.open_port()
                     self.incoming()
+                    self.flush_due()
                     if self.io:
                         if time.monotonic()>=self.poll_at:
                             self.snapshot(); self.poll_at=time.monotonic()+self.p['poll_ms']/1000

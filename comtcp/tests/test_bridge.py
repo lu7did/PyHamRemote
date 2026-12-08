@@ -42,10 +42,12 @@ class Protocol(unittest.TestCase):
 class Integration(unittest.TestCase):
     def test_two_channels_reconnect(self):
         self.exercise(False)
+    def test_coalesced_two_channels_reconnect(self):
+        self.exercise(False,coalesce=True)
     @unittest.skipUnless(shutil.which('openssl'),'openssl needed to generate test cert')
     def test_tls_two_channels_reconnect(self):
         self.exercise(True)
-    def exercise(self,tls):
+    def exercise(self,tls,coalesce=False):
         with tempfile.TemporaryDirectory() as td:
             td=Path(td); ps=[]; fds=[]; logs=[]
             with socket.socket() as tmp: tmp.bind(('127.0.0.1',0)); port=tmp.getsockname()[1]
@@ -53,6 +55,9 @@ class Integration(unittest.TestCase):
                 subprocess.run(['openssl','req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(td/'key.pem'),'-out',str(td/'cert.pem')],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             for side in ('com2tcp','tcp2com'):
                 cfg={'keyword':'integration-key-1234','retry_seconds':.2,'telemetry_seconds':1,'ports':[{'id':i,'name':f'ch{i}','backend':'pty','require_all_lines':False,'link':str(td/f'{side}-{i}')} for i in (1,2)]}
+                if coalesce:
+                    for ch in cfg['ports']:
+                        ch.update(coalesce_ms=5,coalesce_max_ms=20)
                 if tls:
                     cfg['tls']={'enabled':True,**({'cafile':str(td/'cert.pem')} if side=='com2tcp' else {'certfile':str(td/'cert.pem'),'keyfile':str(td/'key.pem')})}
                 (td/f'{side}.json').write_text(json.dumps(cfg))
