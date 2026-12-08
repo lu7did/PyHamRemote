@@ -4,7 +4,7 @@ import argparse, collections, errno, hashlib, hmac, json, logging, os, queue
 import re, secrets, select, signal, socket, ssl, struct, sys, threading, time
 from pathlib import Path
 
-VERSION = '0.2.0'
+VERSION = '0.3.0'
 LOG = logging.getLogger('comtcp')
 HEADER = struct.Struct('!BHI')  # type, channel (1..65535), payload length
 HELLO, CHALLENGE, PROOF, ACCEPT, DATA, LINES, UP, DOWN, PING = range(1,10)
@@ -350,7 +350,9 @@ class Worker(threading.Thread):
     def snapshot(self,force=False):
         states={wire:self.io.get(src) for wire,src in self.p['read_lines'].items()}
         if force or states!=self.last_lines:
-            if states: self.send(LINES,encode(states))
+            if states:
+                LOG.debug('[%s:%s] serial->TCP LINES %s',self.cid,self.p['name'],states)
+                self.send(LINES,encode(states))
             self.last_lines=states
     def transition(self):
         s=self.hub.active
@@ -366,10 +368,13 @@ class Worker(threading.Thread):
         self.safe(); self.io.flush_stale(); self.last_lines=None
         # Probe input signals before advertising availability.
         states={wire:self.io.get(src) for wire,src in self.p['read_lines'].items()}
-        LOG.info('[%s:%s] serial UP',self.cid,self.p['name']); self.last_error=None
+        LOG.info('[%s:%s] serial UP device=%s app=%s %s %s%s%s handshake=%s',self.cid,self.p['name'],self.p.get('device',self.p.get('link','dynamic')),self.p.get('application_port','-'),self.p['baudrate'],self.p['bytesize'],self.p['parity'],self.p['stopbits'],self.p['handshake']); self.last_error=None
+        LOG.debug('[%s:%s] initial lines=%s read_map=%s write_map=%s',self.cid,self.p['name'],states,self.p['read_lines'],self.p['write_lines'])
         if self.session:
             self.advertised=self.send(UP)
-            if states: self.send(LINES,encode(states))
+            if states:
+                LOG.debug('[%s:%s] serial->TCP LINES %s',self.cid,self.p['name'],states)
+                self.send(LINES,encode(states))
             self.last_lines=states
     def down(self,exc=None):
         if self.io:
@@ -396,9 +401,12 @@ class Worker(threading.Thread):
             val=states[wire]
             if wire in self.p['arm_on_low']:
                 if not val: self.armed.add(wire)
-                elif wire not in self.armed: continue
+                elif wire not in self.armed:
+                    LOG.debug('[%s] blocked %s=1 until inactive state observed',self.cid,wire)
+                    continue
             if self.applied.get(out)!=val:
                 self.io.set(out,val); self.applied[out]=val; self.count['line_changes']+=1
+                LOG.debug('[%s] TCP->serial LINES %s -> %s=%d',self.cid,wire,out,val)
     def incoming(self):
         s=self.session
         if not s or s.closed.is_set(): return
@@ -409,9 +417,12 @@ class Worker(threading.Thread):
             try: k,p=q.get_nowait()
             except queue.Empty: return
             if k==UP:
+                if not self.remote_up:
+                    LOG.info('[%s:%s] remote UP; local=%s',self.cid,self.p['name'],bool(self.io))
                 self.remote_up=True
                 if self.io: self.snapshot(True)
             elif k==DOWN:
+                LOG.warning('[%s:%s] remote DOWN',self.cid,self.p['name'])
                 self.remote_up=False
                 if self.io: self.safe(); self.io.flush_stale()
             elif k==LINES:
@@ -419,6 +430,7 @@ class Worker(threading.Thread):
             elif k==DATA:
                 if self.io and self.remote_up and not s.closed.is_set():
                     self.io.write(p); self.count['tcp_to_serial']+=len(p)
+                    LOG.debug('[%s:%s] TCP->serial DATA %dB %r',self.cid,self.p['name'],len(p),p)
                 else: self.count['dropped_rx']+=len(p)
     def report(self):
         now=time.monotonic()
@@ -440,8 +452,12 @@ class Worker(threading.Thread):
                         # Event backends emit every delivered change before consuming the next packet.
                         if self.p['backend']=='vtty': self.snapshot()
                         if data:
-                            if self.remote_up and self.send(DATA,data): self.count['serial_to_tcp']+=len(data)
-                            else: self.count['dropped_tx']+=len(data)
+                            if self.remote_up and self.send(DATA,data):
+                                self.count['serial_to_tcp']+=len(data)
+                                LOG.debug('[%s:%s] serial->TCP DATA %dB %r',self.cid,self.p['name'],len(data),data)
+                            else:
+                                self.count['dropped_tx']+=len(data)
+                                LOG.debug('[%s:%s] dropped serial DATA %dB (channel unavailable)',self.cid,self.p['name'],len(data))
                     else: self.hub.stop.wait(READ_TIMEOUT)
                 except Exception as exc:
                     # A failed write may have partially reached the device; do not retry it.
