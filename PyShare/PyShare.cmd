@@ -34,7 +34,5 @@
 @Echo "Starting Share Bridge" 
 python PyShare.py --inA %INA% --inB %INB% --inC %INC% --out %CAT% --bA %BIN% --bB %BIN% --bC 38400 --quiet --bOut %BOUT%
 
-
-
-#python PySplit.py --inA CNC8 --inB CNC9 --out COM3 --bIn 115200 --bOut 38400
-#python PySplit.py --inA \\.\CNC8 --inB \\.\CNC9 --out COM3 --bIn 115200 --bOut 38400 --verbose
+@Rem python PySplit.py --inA CNC8 --inB CNC9 --out COM3 --bIn 115200 --bOut 38400
+@Rem python PySplit.py --inA \\.\CNC8 --inB \\.\CNC9 --out COM3 --bIn 115200 --bOut 38400 --verbose

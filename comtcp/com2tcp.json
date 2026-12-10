@@ -17,19 +17,20 @@
       "stopbits": 2,
       "handshake": "none",
       "poll_ms": 2,
-      "require_all_lines": true,
+      "require_all_lines": false,
       "device": "COM9",
       "application_port": "COM8",
-      "require_all_lines": false,
       "read_lines": {
-          "rts": "cts",
-          "dtr": "dsr"
+        "rts": "cts",
+        "dtr": "dsr"
       },
       "write_lines": {
-         "cts": "rts",
-         "dsr": "dtr"
+        "cts": "rts",
+        "dsr": "dtr"
       },
-      "com0com_extended": false
+      "com0com_extended": false,
+      "priority": 10,
+      "priority_mode": "normal"
     },
     {
       "id": 2,
@@ -40,20 +41,28 @@
       "parity": "N",
       "stopbits": 2,
       "handshake": "none",
-      "poll_ms": 2,
-      "require_all_lines": true,
+      "poll_ms": 1,
+      "require_all_lines": false,
       "device": "COM14",
       "application_port": "COM13",
-      "require_all_lines": false,
       "read_lines": {
-          "rts": "cts",
-          "dtr": "dsr"
+        "rts": "cts",
+        "dtr": "dsr"
       },
       "write_lines": {
-         "cts": "rts",
-         "dsr": "dtr"
+        "cts": "rts",
+        "dsr": "dtr"
       },
-      "com0com_extended": false
+      "com0com_extended": false,
+      "priority": 100,
+      "priority_mode": "exclusive",
+      "priority_hold_ms": 65,
+      "priority_max_ms": 300,
+      "priority_lines": [
+        "rts",
+        "dtr"
+      ],
+      "coalesce_ms": 0
     }
   ]
 }

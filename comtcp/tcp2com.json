@@ -17,24 +17,26 @@
       "stopbits": 2,
       "handshake": "none",
       "poll_ms": 2,
-      "device": "COM3",
       "require_all_lines": false,
+      "device": "COM3",
       "read_lines": {
-         "cts": "cts",
-         "dsr": "dsr"
+        "cts": "cts",
+        "dsr": "dsr"
       },
       "write_lines": {
-           "rts": "rts",
-           "dtr": "dtr"
-      },    
+        "rts": "rts",
+        "dtr": "dtr"
+      },
       "safe_outputs": {
-           "rts": false,
-           "dtr": false   
-      },   
+        "rts": false,
+        "dtr": false
+      },
       "arm_on_low": [
-         "rts",
-         "dtr"
-         ]
+        "rts",
+        "dtr"
+      ],
+      "priority": 10,
+      "priority_mode": "normal"
     },
     {
       "id": 2,
@@ -45,25 +47,34 @@
       "parity": "N",
       "stopbits": 2,
       "handshake": "none",
-      "poll_ms": 2,
-      "device": "COM2",
+      "poll_ms": 1,
       "require_all_lines": false,
+      "device": "COM2",
       "read_lines": {
-         "cts": "cts",
-         "dsr": "dsr"
+        "cts": "cts",
+        "dsr": "dsr"
       },
       "write_lines": {
-           "rts": "rts",
-           "dtr": "dtr"
-      },    
+        "rts": "rts",
+        "dtr": "dtr"
+      },
       "safe_outputs": {
-           "rts": false,
-           "dtr": false   
-      },   
+        "rts": false,
+        "dtr": false
+      },
       "arm_on_low": [
-         "rts",
-         "dtr"
-         ]
- }
- ]
+        "rts",
+        "dtr"
+      ],
+      "priority": 100,
+      "priority_mode": "exclusive",
+      "priority_hold_ms": 65,
+      "priority_max_ms": 300,
+      "priority_lines": [
+        "rts",
+        "dtr"
+      ],
+      "coalesce_ms": 0
+    }
+  ]
 }

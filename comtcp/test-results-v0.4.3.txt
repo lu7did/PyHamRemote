@@ -1,0 +1,24 @@
+test_configs (test_priority.SchedulerTests.test_configs) ... ok
+test_control_not_held_or_reordered (test_priority.SchedulerTests.test_control_not_held_or_reordered) ... ok
+test_down_releases (test_priority.SchedulerTests.test_down_releases) ... ok
+test_equal_priority_fifo (test_priority.SchedulerTests.test_equal_priority_fifo) ... ok
+test_fifo_legacy (test_priority.SchedulerTests.test_fifo_legacy) ... ok
+test_hold_across_character (test_priority.SchedulerTests.test_hold_across_character) ... ok
+test_independent_capacity (test_priority.SchedulerTests.test_independent_capacity) ... ok
+test_initial_low_and_unselected_status (test_priority.SchedulerTests.test_initial_low_and_unselected_status) ... ok
+test_metrics_and_reset (test_priority.SchedulerTests.test_metrics_and_reset) ... ok
+test_priority_no_hold (test_priority.SchedulerTests.test_priority_no_hold) ... ok
+test_relief_is_one_frame_and_edges_first (test_priority.SchedulerTests.test_relief_is_one_frame_and_edges_first) ... ok
+test_remote_activity_and_release (test_priority.SchedulerTests.test_remote_activity_and_release) ... ok
+test_validate (test_priority.SchedulerTests.test_validate) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.002s
+
+OK
+test_bidirectional_exclusive (__main__.SessionPriority.test_bidirectional_exclusive) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.097s
+
+OK

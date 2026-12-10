@@ -1,0 +1,119 @@
+--- a/comtcp/bridge.py
++++ b/comtcp/bridge.py
+@@ -4,7 +4,7 @@
+ import re, secrets, select, signal, socket, ssl, struct, sys, threading, time
+ from pathlib import Path
+ 
+-VERSION = '0.4.2'
++VERSION = '0.4.3'
+ LOG = logging.getLogger('comtcp')
+ HEADER = struct.Struct('!BHI')  # type, channel (1..65535), payload length
+ HELLO, CHALLENGE, PROOF, ACCEPT, DATA, LINES, UP, DOWN, PING = range(1,10)
+@@ -18,6 +18,7 @@
+ INPUTS = {'cts','dsr','cd','ri'}
+ OUTPUTS = {'rts','dtr','out1','out2'}
+ from modem_backends import Vtty, DualUART
++from priority_scheduler import ChannelScheduler, validate_priority, elevate_worker
+ 
+ class ProtocolError(Exception): pass
+ 
+@@ -103,6 +104,7 @@
+         p.setdefault('baudrate',9600); p.setdefault('bytesize',8); p.setdefault('parity','N'); p.setdefault('stopbits',1)
+         p.setdefault('handshake','none'); p.setdefault('poll_ms',5)
+         p.setdefault('safe_outputs',{}); p.setdefault('arm_on_low',[])
++        validate_priority(p)
+         p.setdefault('coalesce_ms',0); p.setdefault('coalesce_max_ms',20)
+         for key,lo,hi in (('coalesce_ms',0,1000),('coalesce_max_ms',1,1000)):
+             if type(p[key]) not in (int,float) or not lo<=p[key]<=hi:
+@@ -262,18 +264,28 @@
+ class Session:
+     def __init__(self,sock,cfg):
+         self.sock=sock; self.closed=threading.Event(); self.reason='closed'; self.lock=threading.Lock()
+-        self.out=queue.Queue(maxsize=cfg['queue_frames']*len(cfg['ports']))
++        self.out=ChannelScheduler(cfg,DATA,LINES,UP,DOWN)
++        self.wake_tx=None
+         self.inbox={cid:queue.Queue(maxsize=cfg['queue_frames']) for cid in cfg['ports']}
++    def notify(self):
++        wake_tx=self.wake_tx
++        if wake_tx is not None:
++            try: wake_tx.send(b'\x01')
++            except OSError: pass
+     def fail(self,reason):
+         with self.lock:
+             if self.closed.is_set(): return
+             self.reason=str(reason); self.closed.set()
++            self.notify()
+             # The network loop owns the socket (including TLS). It checks
+             # closed at least every 20 ms; no concurrent SSL calls.
+     def send(self,k,c,p=b''):
+         if self.closed.is_set(): return False
+         LOG.debug('TCP TX type=%d channel=%d bytes=%d',k,c,len(p))
+-        try: self.out.put_nowait(frame(k,c,p)); return True
++        try:
++            self.out.put(c,k,frame(k,c,p),decode(p) if k==LINES else None)
++            self.notify()
++            return True
+         except queue.Full: self.fail(f'TCP transmit queue overflow (channel {c})'); return False
+     def dispatch(self,k,c,p):
+         arrived=time.monotonic()
+@@ -284,13 +296,24 @@
+         if k==LINES:
+             p=decode(p)
+             if not isinstance(p,dict) or not set(p)<=(INPUTS|{'rts','dtr'}) or any(type(v) is not bool for v in p.values()): raise ProtocolError('invalid line state')
++        self.out.observe_rx(c,k,p)
+         try: self.inbox[c].put_nowait((k,p,arrived))
+         except queue.Full: raise ProtocolError(f'channel {c} receive queue overflow')
+     def run(self,stop):
+         sock=self.sock; sock.setblocking(False)
+         buf=bytearray(); pending=None; last_rx=last_tx=time.monotonic()
+         frame_started=None; write_started=None; write_wants_read=False; read_wants_write=False
++        wake_rx=None
+         try:
++            if self.out.enabled:
++                try:
++                    wake_rx,self.wake_tx=socket.socketpair()
++                    wake_rx.setblocking(False); self.wake_tx.setblocking(False)
++                except OSError as exc:
++                    if wake_rx is not None: wake_rx.close()
++                    if self.wake_tx is not None: self.wake_tx.close()
++                    wake_rx=None; self.wake_tx=None
++                    LOG.warning('scheduler wake socket unavailable; using timed polling: %s',exc)
+             while not stop.is_set() and not self.closed.is_set():
+                 now=time.monotonic()
+                 if now-last_rx>=DEADLINE or (frame_started is not None and now-frame_started>=DEADLINE): raise TimeoutError('receive heartbeat/frame deadline')
+@@ -304,7 +327,12 @@
+                 # uncommon cross-direction WANT_READ/WANT_WRITE as well.
+                 want_write=(pending is not None and not write_wants_read) or read_wants_write
+                 internal=isinstance(sock,ssl.SSLSocket) and sock.pending()>0
+-                r,w,_=select.select([sock],[sock] if want_write else [],[],0 if internal else 0.002)
++                readers=[sock] if wake_rx is None else [sock,wake_rx]
++                r,w,_=select.select(readers,[sock] if want_write else [],[],0 if internal else (0.001 if self.out.enabled else 0.002))
++                if wake_rx is not None and wake_rx in r:
++                    try: wake_rx.recv(4096)
++                    except BlockingIOError: pass
++                    r.remove(wake_rx)
+                 if pending is not None and not read_wants_write and ((write_wants_read and (r or internal)) or (not write_wants_read and w)):
+                     try:
+                         n=sock.send(pending)
+@@ -335,6 +363,9 @@
+         except Exception as exc: self.fail(f'TCP session: {exc}')
+         finally:
+             self.fail('shutdown'); self.sock.close()
++            wake_tx=self.wake_tx; self.wake_tx=None
++            if wake_rx is not None: wake_rx.close()
++            if wake_tx is not None: wake_tx.close()
+ 
+ class Hub:
+     def __init__(self): self.active=None; self.stop=threading.Event()
+@@ -502,8 +533,11 @@
+         if now-self.last_report>=self.cfg['telemetry_seconds']:
+             s=self.session; q=s.inbox[self.cid].qsize() if s and not s.closed.is_set() else 0
+             LOG.info('[%s:%s] local=%s remote=%s serial->tcp=%dB tcp->serial=%dB drops=%d/%dB lines=%d errors=%d queue=%d',self.cid,self.p['name'],bool(self.io),self.remote_up,self.count['serial_to_tcp'],self.count['tcp_to_serial'],self.count['dropped_tx'],self.count['dropped_rx'],self.count['line_changes'],self.count['errors'],q)
++            if s is not None and s.out.enabled:
++                LOG.info('[%s:%s] SCHED %s',self.cid,self.p['name'],s.out.report(self.cid))
+             self.count.clear(); self.last_report=now
+     def run(self):
++        elevate_worker(self.p)
+         try:
+             while not self.hub.stop.is_set():
+                 try:
